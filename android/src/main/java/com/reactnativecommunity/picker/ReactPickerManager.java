@@ -257,7 +257,11 @@ public abstract class ReactPickerManager extends BaseViewManager<ReactPicker, Re
   }
 
   public void setNativeSelected(ReactPicker picker, int selected) {
+    // A command is not followed by onAfterUpdateTransaction, so stage the
+    // value and flush it immediately through the same event-suppressing path
+    // used by the `selected` prop.
     picker.setStagedSelection(selected);
+    picker.updateStagedSelection();
   }
 
   @Override

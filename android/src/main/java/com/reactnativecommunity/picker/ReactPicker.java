@@ -42,6 +42,7 @@ public class ReactPicker extends FabricEnabledPicker {
   private @Nullable OnSelectListener mOnSelectListener;
   private @Nullable OnFocusListener mOnFocusListener;
   private @Nullable Integer mStagedSelection;
+  private int mSelectionGeneration = 0;
   private int mOldElementSize = Integer.MIN_VALUE;
   private boolean mIsOpen = false;
 
@@ -58,6 +59,11 @@ public class ReactPicker extends FabricEnabledPicker {
     // on all Android versions. Additional guard makes sure that it's invoked only
     // when spinner was opened
     if (mIsOpen && mOnSelectListener != null) {
+      // A real user choice is the newest selection intent: drop any controlled
+      // write-back staged by a prop/command update that raced the gesture, and
+      // advance the generation shared with the programmatic write path.
+      mStagedSelection = null;
+      mSelectionGeneration += 1;
       mOnSelectListener.onItemSelected(position);
     }
   }
@@ -261,9 +267,33 @@ public class ReactPicker extends FabricEnabledPicker {
 
   public void updateStagedSelection() {
     if (mStagedSelection != null) {
-      setSelectionWithSuppressEvent(mStagedSelection);
+      int selection = mStagedSelection;
       mStagedSelection = null;
+      applyControlledSelection(selection);
     }
+  }
+
+  /**
+   * Apply a selection driven by JS (the {@code selected} prop or the
+   * {@code setNativeSelected} command). The follow-up selection event is
+   * suppressed so a controlled write-back is never reported as a user pick,
+   * and the generation marks the newest selection intent so a stale staged
+   * write cannot override a newer user selection.
+   */
+  public void applyControlledSelection(int position) {
+    int adapterCount = getAdapter() == null ? 0 : getAdapter().getCount();
+    if (position < 0 || position >= adapterCount) {
+      // Unmatched controlled value: leave the wheel in place instead of
+      // forcing row 0 or an out-of-range position.
+      return;
+    }
+    mSelectionGeneration += 1;
+    setSelectionWithSuppressEvent(position);
+  }
+
+  @VisibleForTesting
+  public int getSelectionGeneration() {
+    return mSelectionGeneration;
   }
 
   /**
@@ -275,8 +305,14 @@ public class ReactPicker extends FabricEnabledPicker {
   private void setSelectionWithSuppressEvent(int position) {
     if (position != getSelectedItemPosition()) {
       setOnItemSelectedListener(null);
-      setSelection(position, false);
-      setOnItemSelectedListener(mItemSelectedListener);
+      try {
+        setSelection(position, false);
+      } finally {
+        // Restore the no-op AdapterView listener even if the selection call
+        // throws; the ReactPicker event path goes through the one-arg
+        // setSelection override and is not triggered by this two-arg call.
+        setOnItemSelectedListener(mItemSelectedListener);
+      }
     }
   }
 

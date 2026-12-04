@@ -18,6 +18,13 @@ import {processColor, StyleSheet, View} from 'react-native';
 import RNCPickerNativeComponent, {
   Commands as iOSPickerCommands,
 } from './RNCPickerNativeComponent';
+import {
+  getPickerItemChildren,
+  getSelectedItemValue,
+  NO_SELECTION_INDEX,
+  resolveSelectedIndex,
+  shouldWriteBackSelection,
+} from './PickerSelection';
 import type {NativeSyntheticEvent} from 'react-native/Libraries/Types/CoreEventTypes';
 import type {ViewProps} from 'react-native/Libraries/Components/View/ViewPropTypes';
 import type {
@@ -124,34 +131,25 @@ const PickerIOSWithForwardedRef: React.ComponentType<{
   // $FlowFixMe[incompatible-type]
   const ref = useMergeRefs(nativePickerRef, forwardedRef);
 
-  const [nativeSelectedIndex, setNativeSelectedIndex] = React.useState<{
-    value: ?number,
-  }>({
-    value: null,
-  });
+  const [nativeSelectedIndex, setNativeSelectedIndex] =
+    React.useState<?number>(null);
 
-  const [items, selectedIndex] = React.useMemo(() => {
+  const [items, resolvedIndex] = React.useMemo(() => {
+    const itemChildren = getPickerItemChildren(children);
+    const resolved = resolveSelectedIndex(children, selectedValue);
     // eslint-disable-next-line no-shadow
-    let selectedIndex = 0;
-    // eslint-disable-next-line no-shadow
-    const items = React.Children.toArray<$FlowFixMe>(children).map(
-      (child, index) => {
-        if (child === null) {
-          return null;
-        }
-        if (child.props.value === selectedValue) {
-          selectedIndex = index;
-        }
-        return {
-          value: child.props.value,
-          label: child.props.label,
-          textColor: processColor(child.props.color),
-          testID: child.props.testID,
-        };
-      },
-    );
-    return [items, selectedIndex];
+    const items = itemChildren.map((child: $FlowFixMe) => ({
+      value: child.props.value,
+      label: child.props.label,
+      textColor: processColor(child.props.color),
+      testID: child.props.testID,
+    }));
+    return [items, resolved];
   }, [children, selectedValue]);
+
+  // The native prop is Int32; -1 marks an unmatched controlled value and is
+  // bounds-checked on the native side instead of silently selecting row 0.
+  const selectedIndex = resolvedIndex ?? NO_SELECTION_INDEX;
 
   let parsedNumberOfLines = Math.round(numberOfLines ?? 1);
   if (parsedNumberOfLines < 1) {
@@ -159,34 +157,27 @@ const PickerIOSWithForwardedRef: React.ComponentType<{
   }
 
   React.useLayoutEffect(() => {
-    let jsValue = 0;
-    React.Children.toArray<$FlowFixMe>(children).forEach(function (
-      child: $FlowFixMe,
-      index: number,
-    ) {
-      if (child.props.value === selectedValue) {
-        jsValue = index;
-      }
-    });
     // This is necessary in case native updates the switch and JS decides
     // that the update should be ignored and we should stick with the value
     // that we have in JS.
-    const shouldUpdateNativePicker =
-      nativeSelectedIndex.value != null &&
-      nativeSelectedIndex.value !== jsValue;
-    if (shouldUpdateNativePicker && nativePickerRef.current) {
-      if (global?.nativeFabricUIManager) {
-        iOSPickerCommands.setNativeSelectedIndex(
-          nativePickerRef.current,
-          jsValue,
-        );
-      } else {
-        nativePickerRef.current.setNativeProps({
-          selectedIndex: jsValue,
-        });
-      }
+    if (
+      !shouldWriteBackSelection(nativeSelectedIndex, resolvedIndex) ||
+      !nativePickerRef.current ||
+      resolvedIndex == null
+    ) {
+      return;
     }
-  }, [selectedValue, nativeSelectedIndex, children]);
+    if (global?.nativeFabricUIManager) {
+      iOSPickerCommands.setNativeSelectedIndex(
+        nativePickerRef.current,
+        resolvedIndex,
+      );
+    } else {
+      nativePickerRef.current.setNativeProps({
+        selectedIndex: resolvedIndex,
+      });
+    }
+  }, [selectedValue, resolvedIndex, nativeSelectedIndex, children]);
 
   const _onChange = React.useCallback(
     (event: $FlowFixMe) => {
@@ -194,10 +185,9 @@ const PickerIOSWithForwardedRef: React.ComponentType<{
       const {newIndex, newValue} = event.nativeEvent;
       // Report the item's own value, as Android does, so its type and identity
       // survive the round trip through native.
-      const itemValue =
-        React.Children.toArray<$FlowFixMe>(children)[newIndex]?.props?.value;
+      const itemValue = getSelectedItemValue(children, newIndex);
       onValueChange?.(itemValue !== undefined ? itemValue : newValue, newIndex);
-      setNativeSelectedIndex({value: newIndex});
+      setNativeSelectedIndex(newIndex);
     },
     [onChange, onValueChange, children],
   );

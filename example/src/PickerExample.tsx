@@ -1,6 +1,7 @@
 import * as React from 'react';
 import {Text, View, StyleSheet, Button} from 'react-native';
 import {Picker} from '@react-native-picker/picker';
+import {PickerParityExample} from './PickerParityExample';
 
 const Item: any = Picker.Item;
 
@@ -322,5 +323,9 @@ export const examples = [
   {
     title: 'Picker with changed color of arrow',
     render: CustomDropdownArrowColorPickerExample,
+  },
+  {
+    title: 'Value type parity: two pickers side by side (callback counts)',
+    render: PickerParityExample,
   },
 ];

@@ -15,6 +15,7 @@
 
 @interface RNCPicker() <UIPickerViewDataSource, UIPickerViewDelegate, UIPickerViewAccessibilityDelegate>
 @property (nonatomic, assign) NSUInteger selectionGeneration;
+@property (nonatomic, assign) NSInteger stagedSelectedIndex;
 @end
 
 @implementation RNCPicker
@@ -27,6 +28,7 @@
   _color = [UIColor blackColor];
   _font = [UIFont systemFontOfSize:21]; // TODO: selected title default should be 23.5
   _selectedIndex = NSNotFound;
+  _stagedSelectedIndex = NSNotFound;
   _textAlign = NSTextAlignmentCenter;
   _numberOfLines = 1;
   
@@ -60,6 +62,8 @@ RCT_NOT_IMPLEMENTED(- (instancetype)initWithCoder:(NSCoder *)aDecoder)
   }
 
   _selectionGeneration += 1;
+  // Row indices refer to the previous item set; drop any staged write-back.
+  _stagedSelectedIndex = NSNotFound;
   _items = [items copy];
   [self setNeedsLayout];
 }
@@ -86,15 +90,31 @@ RCT_NOT_IMPLEMENTED(- (instancetype)initWithCoder:(NSCoder *)aDecoder)
 
 - (void)setSelectedIndex:(NSInteger)selectedIndex
 {
-  // While the user is physically manipulating the wheel, a controlled parent can
-  // echo back a stale selected index and re-drive selectRow: mid-gesture. Under
-  // the New Architecture this re-enters UIPickerView's suspended update cycle
-  // during hit-testing and crashes. didSelectRow: already keeps the internal
-  // index accurate, so skipping the programmatic update here is safe; idle resets
-  // still apply.
-  if ([self isUserScrolling]) {
+  // An out-of-range target means the JS side resolved no matching value
+  // (selectedValue absent from the items). Never coerce it to row 0: cancel
+  // any staged write-back and leave the wheel where it is.
+  if (selectedIndex < 0 || selectedIndex >= (NSInteger)_items.count) {
+    _stagedSelectedIndex = NSNotFound;
+    _selectedIndex = NSNotFound;
+    _selectionGeneration += 1;
     return;
   }
+
+  // While the user is physically manipulating the wheel, re-driving
+  // selectRow: re-enters UIPickerView's suspended update cycle (and under the
+  // New Architecture can crash during hit-testing). A bare return used to drop
+  // the controlled write-back entirely, leaving parent state and the wheel
+  // misaligned. Stage the target and flush it once the gesture settles; the
+  // generation shared with didSelectRow: makes the newest intent win.
+  if ([self isUserScrolling]) {
+    _stagedSelectedIndex = selectedIndex;
+    // Invalidate any deferred selection from an older intent; the staged row
+    // is flushed by didSelectRow: when the wheel settles.
+    _selectionGeneration += 1;
+    return;
+  }
+
+  _stagedSelectedIndex = NSNotFound;
   if (_selectedIndex != selectedIndex) {
     BOOL animated = _selectedIndex != NSNotFound; // Don't animate the initial value
     _selectedIndex = selectedIndex;
@@ -105,10 +125,29 @@ RCT_NOT_IMPLEMENTED(- (instancetype)initWithCoder:(NSCoder *)aDecoder)
   }
 }
 
+// Called from didSelectRow: once the wheel has settled on the user's row.
+// Applies a write-back that was staged during the gesture through the same
+// generation-guarded path as ordinary props updates.
+- (void)flushStagedSelectionAfterUserSelection
+{
+  NSInteger stagedRow = _stagedSelectedIndex;
+  _stagedSelectedIndex = NSNotFound;
+  if (stagedRow == NSNotFound || stagedRow < 0 ||
+      stagedRow >= (NSInteger)_items.count || _selectedIndex == stagedRow) {
+    return;
+  }
+  _selectedIndex = stagedRow;
+  NSUInteger selectionGeneration = ++_selectionGeneration;
+  [self scheduleSelectionOfRow:stagedRow
+                     animated:YES
+                   generation:selectionGeneration];
+}
+
 - (void)reloadAllComponents
 {
   // Re-queue the latest known selection after the reload without animation.
   NSUInteger selectionGeneration = ++_selectionGeneration;
+  _stagedSelectedIndex = NSNotFound;
   [super reloadAllComponents];
 
   if (_selectedIndex != NSNotFound && _selectedIndex < (NSInteger)_items.count) {
@@ -221,6 +260,7 @@ numberOfRowsInComponent:(__unused NSInteger)component
       @"newValue": RCTNullIfNil(_items[row][@"value"]),
     });
   }
+  [self flushStagedSelectionAfterUserSelection];
 }
 
 #pragma mark - UIPickerViewAccessibilityDelegate
@@ -250,6 +290,7 @@ numberOfRowsInComponent:(__unused NSInteger)component
                   .newValue =  RNCPickerRNCPickerConvertIdToFollyDynamic(_items[row][@"value"]),
               });
         }
+    [self flushStagedSelectionAfterUserSelection];
 }
 #endif
 
